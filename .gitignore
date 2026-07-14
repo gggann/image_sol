@@ -1,0 +1,20 @@
+# 의존성 및 검사 산출물
+node_modules/
+coverage/
+.nyc_output/
+tmp/
+*.log
+
+# 로컬 환경과 인증 파일
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# 배포·운영체제 생성물
+*.crx
+*.zip
+.DS_Store
+Thumbs.db

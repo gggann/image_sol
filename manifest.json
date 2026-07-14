@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "image_sol",
+  "version": "1.3.0",
+  "description": "상품 이미지, 화면 캡처 또는 우클릭 메뉴로 Taobao 동일상품을 검색합니다.",
+  "permissions": [
+    "contextMenus",
+    "cookies",
+    "declarativeNetRequest",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "assets/icon-16.png",
+    "32": "assets/icon-32.png",
+    "48": "assets/icon-48.png",
+    "128": "assets/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "image_sol 이미지 검색",
+    "default_icon": {
+      "16": "assets/icon-16.png",
+      "32": "assets/icon-32.png",
+      "48": "assets/icon-48.png",
+      "128": "assets/icon-128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.jd.com/*",
+        "https://*.jd.hk/*",
+        "https://*.360buy.com/*",
+        "https://detail.tmall.com/*",
+        "https://detail.tmall.hk/*",
+        "https://item.taobao.com/*"
+      ],
+      "css": ["content.css"],
+      "js": ["content_product.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://s.taobao.com/search*"],
+      "js": ["content_taobao.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
