@@ -182,6 +182,10 @@
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const tasks = {
         TBIS_CAPTURE_SELECTION_IMAGE: () => captureSelection(message, sender),
+        TBIS_CHECK_CUTOUT_HEALTH: () => TBIS.cutout.checkHealth(message.apiBase),
+        TBIS_GET_CUTOUT_SETTINGS: () => TBIS.cutout.getSettings(),
+        TBIS_SAVE_CUTOUT_SETTINGS: () => TBIS.cutout.saveSettings(message),
+        TBIS_SEPARATE_PRODUCT_IMAGE: () => TBIS.cutout.separate(normalizePayload(message, sender)),
         TBIS_GET_PENDING_UPLOAD: () => getPendingUpload(message.requestId),
         TBIS_COMPLETE_PENDING_UPLOAD: () => completePendingUpload(message.requestId),
         TBIS_SEARCH_IMAGE: () => startImageSearch(normalizePayload(message, sender)),

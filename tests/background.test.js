@@ -40,7 +40,7 @@ test("백그라운드 초기화가 메시지와 우클릭 리스너를 등록한
     clearTimeout
   });
 
-  for (const file of ["bg/core.js", "bg/mapi.js", "bg/search.js"]) {
+  for (const file of ["bg/core.js", "bg/mapi.js", "bg/cutout.js", "bg/search.js"]) {
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
   }
   context.TBIS.search.init();
@@ -49,4 +49,15 @@ test("백그라운드 초기화가 메시지와 우클릭 리스너를 등록한
   assert.equal(chrome.runtime.onMessage.listeners.length, 1);
   assert.equal(chrome.runtime.onInstalled.listeners.length, 1);
   assert.equal(chrome.contextMenus.onClicked.listeners.length, 1);
+
+  const settings = await new Promise((resolve) => {
+    const keepChannelOpen = chrome.runtime.onMessage.listeners[0](
+      { type: "TBIS_GET_CUTOUT_SETTINGS" },
+      {},
+      resolve
+    );
+    assert.equal(keepChannelOpen, true);
+  });
+  assert.equal(settings.ok, true);
+  assert.equal(settings.result.apiBase, "http://10.240.129.15:8765");
 });

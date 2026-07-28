@@ -22,6 +22,15 @@
       engine: "mapi",
       sidebar: true
     },
+    cutout: {
+      text: "상품 분리",
+      ariaLabel: "대표 이미지에서 상품을 자동 분리",
+      loadingText: "분리 중…",
+      type: "TBIS_SEPARATE_PRODUCT_IMAGE",
+      source: "productCutoutButton",
+      engine: "cutout",
+      cutout: true
+    },
     captureImage: {
       text: "Taobao",
       ariaLabel: "선택 영역을 캡처해 Taobao 검색",
@@ -41,14 +50,30 @@
       engine: "mapi",
       capture: true,
       sidebar: true
+    },
+    copyInfo: {
+      text: "정보 복사",
+      ariaLabel: "상품 URL, 판매가격, 행사가격 복사",
+      loadingText: "복사 중…",
+      engine: "copyInfo",
+      action: "copyInfo"
     }
   };
   let sidebarProducts = [];
   let sidebarSort = "default";
+  let cutoutObjects = [];
+  let cutoutSource = {};
+  let cutoutModalTrigger = null;
 
-  if (!window.__TBIS_PRODUCT_LOADED__) {
+  if (isSupportedProductPage()) {
     window.__TBIS_PRODUCT_LOADED__ = true;
-    init();
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", init);
+    } else {
+      init();
+    }
+    setTimeout(init, 500);
+    setTimeout(init, 1500);
   }
 
   function init() {
@@ -58,15 +83,18 @@
     bar.className = "tbis-product-button-bar";
     bar.setAttribute("aria-label", "이미지 검색 도구");
     bar.appendChild(createButtonGroup("상품 이미지", [modes.image, modes.mapi]));
+    bar.appendChild(createButtonGroup("BiRefNet", [modes.cutout]));
     bar.appendChild(createButtonGroup("영역 캡처", [modes.captureImage, modes.captureMapi]));
-    document.documentElement.appendChild(bar);
+    bar.appendChild(createButtonGroup("정보 복사", [modes.copyInfo]));
+    appendUi(bar);
     bindHotkeys();
-    if (isJdHost()) bindJdDrawerAvoidance(bar);
+    if (isJdDesktopHost()) bindJdDrawerAvoidance(bar);
   }
 
   function createButtonGroup(label, groupModes) {
     const group = document.createElement("section");
     group.className = "tbis-search-button-group";
+    if (groupModes.length === 1) group.classList.add("wide");
     const heading = document.createElement("span");
     heading.className = "tbis-search-group-label";
     heading.textContent = label;
@@ -89,11 +117,32 @@
 
   async function runMode(button, mode) {
     const originalText = button?.textContent || mode.text;
+    closeCutoutModal();
     try {
       if (button) {
         button.disabled = true;
         button.textContent = mode.capture ? "선택 중…" : mode.loadingText;
       }
+
+      if (mode.action === "copyInfo") {
+        const result = await copyProductInfo();
+        if (result?.ok) {
+          const salesText = result.salesVolume ? ` | ${result.salesVolume}` : "";
+          showToast(`정보가 복사되었습니다 (${result.sellPrice} / ${result.promoPrice}${salesText})`);
+          if (button) {
+            button.classList.add("copied");
+            button.textContent = "복사 완료!";
+            setTimeout(() => {
+              button.classList.remove("copied");
+              button.textContent = originalText;
+            }, 2000);
+          }
+        } else {
+          throw new Error("클립보드 복사에 실패했습니다.");
+        }
+        return;
+      }
+
       const source = getProductSource();
       let imageUrl = findProductImage();
 
@@ -114,7 +163,8 @@
         throw new Error("대표 이미지를 찾지 못했습니다. 상품 이미지를 우클릭해 검색해 주세요.");
       }
       if (button) button.textContent = mode.loadingText;
-      if (mode.sidebar) showSidebarLoading(source);
+      if (mode.cutout) showCutoutLoading(source, imageUrl);
+      else if (mode.sidebar) showSidebarLoading(source);
 
       const response = await chrome.runtime.sendMessage({
         type: mode.type,
@@ -127,11 +177,14 @@
       });
       if (!response?.ok) throw new Error(response?.error || "검색을 시작하지 못했습니다.");
 
-      if (mode.sidebar) renderSidebar(response.result?.record);
+      if (mode.cutout) renderCutoutResult(response.result, source);
+      else if (mode.sidebar) renderSidebar(response.result?.record);
       else showToast(mode.doneText);
     } catch (error) {
       if (error?.code === "selection_cancelled") {
         showToast("캡처 선택을 취소했습니다.");
+      } else if (mode.cutout) {
+        renderCutoutError(error?.message || String(error));
       } else if (mode.sidebar) {
         renderSidebarError(error?.message || String(error));
       } else {
@@ -140,7 +193,9 @@
     } finally {
       if (button) {
         button.disabled = false;
-        button.textContent = originalText;
+        if (!button.classList.contains("copied")) {
+          button.textContent = originalText;
+        }
       }
     }
   }
@@ -169,7 +224,7 @@
           <button type="button" class="tbis-capture-action tbis-capture-cancel" aria-label="취소">×</button>
           <button type="button" class="tbis-capture-action tbis-capture-confirm" aria-label="확인">✓</button>
         </div>`;
-      document.documentElement.appendChild(overlay);
+      appendUi(overlay);
 
       const selection = overlay.querySelector(".tbis-capture-selection");
       const actions = overlay.querySelector(".tbis-capture-actions");
@@ -259,6 +314,256 @@
     return { x, y, width: right - x, height: bottom - y };
   }
 
+  function openResultPanel(panel) {
+    document.querySelectorAll("#tbis-mapi-sidebar, #tbis-cutout-sidebar").forEach((item) => {
+      item.classList.toggle("open", item === panel);
+    });
+  }
+
+  function ensureCutoutPanel() {
+    let panel = document.getElementById("tbis-cutout-sidebar");
+    if (panel) return panel;
+    panel = document.createElement("aside");
+    panel.id = "tbis-cutout-sidebar";
+    panel.className = "tbis-cutout-sidebar";
+    panel.setAttribute("aria-label", "상품 분리 결과");
+    panel.innerHTML = `
+      <header class="tbis-sidebar-header tbis-cutout-header">
+        <div class="tbis-sidebar-heading">
+          <strong>상품 분리</strong>
+          <span class="tbis-sidebar-summary">분리 준비 중</span>
+          <span class="tbis-cutout-engine">BiRefNet · 로컬 처리</span>
+        </div>
+        <button type="button" class="tbis-sidebar-close" aria-label="닫기">×</button>
+      </header>
+      <div class="tbis-cutout-body"></div>`;
+    panel.querySelector(".tbis-sidebar-close").addEventListener("click", () => {
+      panel.classList.remove("open");
+    });
+    panel.addEventListener("click", handleCutoutAction);
+    appendUi(panel);
+    return panel;
+  }
+
+  function showCutoutLoading(source, imageUrl) {
+    cutoutObjects = [];
+    cutoutSource = source;
+    closeCutoutModal();
+    const panel = ensureCutoutPanel();
+    panel.querySelector(".tbis-sidebar-summary").textContent = "상품을 찾는 중…";
+    panel.querySelector(".tbis-cutout-body").innerHTML = `
+      <div class="tbis-cutout-loading">
+        <figure class="tbis-cutout-source-card">
+          <div class="tbis-cutout-preview"><img src="${escapeAttr(imageUrl)}" alt="분리할 원본 상품"></div>
+          <figcaption>
+            <strong>원본 상품 이미지</strong>
+            <span>${escapeHtml(source.productTitle || "현재 페이지의 대표 이미지")}</span>
+          </figcaption>
+        </figure>
+        <div class="tbis-cutout-progress" role="status">
+          <span class="tbis-cutout-spinner" aria-hidden="true"></span>
+          <strong>배경과 상품 경계를 분석하고 있습니다.</strong>
+          <span>API는 한 번에 한 이미지씩 처리합니다.</span>
+        </div>
+      </div>`;
+    openResultPanel(panel);
+  }
+
+  function renderCutoutResult(result, source = {}) {
+    if (!result || !Array.isArray(result.objects)) {
+      renderCutoutError("BiRefNet API 응답 형식을 확인할 수 없습니다.");
+      return;
+    }
+    cutoutObjects = result.objects;
+    cutoutSource = source;
+    const panel = ensureCutoutPanel();
+    const count = result.objects.length;
+    const elapsed = result.processingMs ? ` · ${formatNumber(result.processingMs)}ms` : "";
+    panel.querySelector(".tbis-sidebar-summary").textContent = `${count}개 상품 분리${elapsed}`;
+    const sourceSize = result.source?.width && result.source?.height
+      ? `${formatNumber(result.source.width)} × ${formatNumber(result.source.height)}px`
+      : "원본 이미지";
+    const resultMarkup = count
+      ? `<div class="tbis-cutout-result-grid">${result.objects.map(renderCutoutObject).join("")}</div>`
+      : `<div class="tbis-cutout-empty">
+          <strong>분리할 상품을 찾지 못했습니다.</strong>
+          <span>배경과 상품의 경계가 더 뚜렷한 이미지를 사용해 주세요.</span>
+        </div>`;
+    panel.querySelector(".tbis-cutout-body").innerHTML = `
+      <div class="tbis-cutout-comparison">
+        <figure class="tbis-cutout-source-card">
+          <div class="tbis-cutout-preview"><img src="${escapeAttr(result.sourceDataUrl)}" alt="원본 상품"></div>
+          <figcaption>
+            <strong>원본</strong>
+            <span>${escapeHtml(source.productTitle || sourceSize)}</span>
+            <small>${escapeHtml(sourceSize)}</small>
+          </figcaption>
+        </figure>
+        <div class="tbis-cutout-divider" aria-hidden="true"><span>→</span><small>자동 분리</small></div>
+        <section class="tbis-cutout-results" aria-label="분리된 상품 ${count}개">
+          ${resultMarkup}
+        </section>
+      </div>`;
+    openResultPanel(panel);
+  }
+
+  function renderCutoutObject(object, index) {
+    const name = object.name || `상품 영역 ${index + 1}`;
+    const size = object.width && object.height
+      ? `${formatNumber(object.width)} × ${formatNumber(object.height)}px`
+      : "크기 정보 없음";
+    const area = object.area ? `전경 ${formatNumber(object.area)}px²` : "";
+    return `
+      <article class="tbis-cutout-card">
+        <button type="button" class="tbis-cutout-object-preview" data-cutout-action="preview" data-object-index="${index}" aria-label="${escapeAttr(name)} 크게 보기" title="크게 보기">
+          <img src="${escapeAttr(object.dataUrl)}" alt="${escapeAttr(name)}">
+          <span class="tbis-cutout-object-number">${index + 1}</span>
+          <span class="tbis-cutout-zoom-label">크게 보기</span>
+        </button>
+        <div class="tbis-cutout-card-info">
+          <div class="tbis-cutout-card-copy">
+            <strong>${escapeHtml(name)}</strong>
+            <small>${escapeHtml([size, area].filter(Boolean).join(" · "))}</small>
+          </div>
+          <div class="tbis-cutout-card-actions">
+            <button type="button" class="tbis-cutout-action taobao" data-cutout-action="taobao" data-object-index="${index}">Taobao</button>
+            <button type="button" class="tbis-cutout-action mapi" data-cutout-action="mapi" data-object-index="${index}">mapi</button>
+            <a class="tbis-cutout-action save" href="${escapeAttr(object.dataUrl)}" download="${escapeAttr(object.downloadName || `product-${index + 1}.png`)}">PNG 저장</a>
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function handleCutoutAction(event) {
+    const control = event.target.closest("[data-cutout-action]");
+    if (!control) return;
+    const index = Number(control.dataset.objectIndex);
+    if (!Number.isInteger(index) || !cutoutObjects[index]) return;
+    event.preventDefault();
+    if (control.dataset.cutoutAction === "preview") {
+      openCutoutModal(index, control);
+      return;
+    }
+    runCutoutSearch(control, index, control.dataset.cutoutAction);
+  }
+
+  async function runCutoutSearch(button, index, action) {
+    const object = cutoutObjects[index];
+    const searchMode = action === "taobao" ? modes.image : action === "mapi" ? modes.mapi : null;
+    if (!object || !searchMode) return;
+    const originalText = button.textContent;
+    closeCutoutModal();
+    try {
+      button.disabled = true;
+      button.textContent = searchMode.loadingText;
+      const title = [cutoutSource.productTitle, object.name].filter(Boolean).join(" · ");
+      const response = await chrome.runtime.sendMessage({
+        type: searchMode.type,
+        imageUrl: object.dataUrl,
+        pageUrl: location.href,
+        title,
+        productTitle: title,
+        productPrice: cutoutSource.productPrice || "",
+        source: `cutout${action === "mapi" ? "Mapi" : "Taobao"}Button`
+      });
+      if (!response?.ok) throw new Error(response?.error || "검색을 시작하지 못했습니다.");
+      if (action === "mapi") renderSidebar(response.result?.record);
+      else showToast("분리된 상품으로 Taobao 검색 페이지를 열었습니다.");
+    } catch (error) {
+      showToast(error?.message || String(error));
+    } finally {
+      button.disabled = false;
+      button.textContent = originalText;
+    }
+  }
+
+  function ensureCutoutModal() {
+    let modal = document.getElementById("tbis-cutout-modal");
+    if (modal) return modal;
+    modal = document.createElement("div");
+    modal.id = "tbis-cutout-modal";
+    modal.className = "tbis-cutout-modal";
+    modal.hidden = true;
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "tbis-cutout-modal-title");
+    modal.innerHTML = `
+      <div class="tbis-cutout-modal-dialog" tabindex="-1">
+        <header class="tbis-cutout-modal-header">
+          <div>
+            <strong id="tbis-cutout-modal-title">분리된 상품</strong>
+            <span class="tbis-cutout-modal-meta"></span>
+          </div>
+          <button type="button" class="tbis-cutout-modal-close" data-cutout-close aria-label="큰 이미지 닫기">×</button>
+        </header>
+        <div class="tbis-cutout-modal-stage"><img alt=""></div>
+        <footer class="tbis-cutout-modal-actions">
+          <button type="button" class="tbis-cutout-action taobao" data-cutout-action="taobao">Taobao 검색</button>
+          <button type="button" class="tbis-cutout-action mapi" data-cutout-action="mapi">mapi 검색</button>
+          <a class="tbis-cutout-action save" download>PNG 저장</a>
+        </footer>
+      </div>`;
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal || event.target.closest("[data-cutout-close]")) {
+        closeCutoutModal();
+        return;
+      }
+      handleCutoutAction(event);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !modal.hidden) closeCutoutModal();
+    }, true);
+    appendUi(modal);
+    return modal;
+  }
+
+  function openCutoutModal(index, trigger) {
+    const object = cutoutObjects[index];
+    if (!object) return;
+    const modal = ensureCutoutModal();
+    cutoutModalTrigger = trigger;
+    const name = object.name || `상품 영역 ${index + 1}`;
+    const size = object.width && object.height
+      ? `${formatNumber(object.width)} × ${formatNumber(object.height)}px`
+      : "크기 정보 없음";
+    modal.querySelector("#tbis-cutout-modal-title").textContent = name;
+    modal.querySelector(".tbis-cutout-modal-meta").textContent = size;
+    const image = modal.querySelector(".tbis-cutout-modal-stage img");
+    image.src = object.dataUrl;
+    image.alt = `${name} 큰 이미지`;
+    modal.querySelectorAll("button[data-cutout-action]").forEach((button) => {
+      button.dataset.objectIndex = String(index);
+    });
+    const save = modal.querySelector("a.save");
+    save.href = object.dataUrl;
+    save.download = object.downloadName || `product-${index + 1}.png`;
+    modal.hidden = false;
+    modal.querySelector(".tbis-cutout-modal-dialog").focus();
+  }
+
+  function closeCutoutModal() {
+    const modal = document.getElementById("tbis-cutout-modal");
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    modal.querySelector(".tbis-cutout-modal-stage img").removeAttribute("src");
+    if (cutoutModalTrigger?.isConnected) cutoutModalTrigger.focus();
+    cutoutModalTrigger = null;
+  }
+
+  function renderCutoutError(message) {
+    cutoutObjects = [];
+    closeCutoutModal();
+    const panel = ensureCutoutPanel();
+    panel.querySelector(".tbis-sidebar-summary").textContent = "분리 실패";
+    panel.querySelector(".tbis-cutout-body").innerHTML = `
+      <div class="tbis-cutout-error">
+        <strong>상품을 분리하지 못했습니다.</strong>
+        <span>${escapeHtml(message)}</span>
+        <small>확장 아이콘을 열어 BiRefNet 주소와 연결 상태를 확인할 수 있습니다.</small>
+      </div>`;
+    openResultPanel(panel);
+  }
+
   function ensureSidebar() {
     let sidebar = document.getElementById("tbis-mapi-sidebar");
     if (sidebar) return sidebar;
@@ -293,13 +598,13 @@
       sidebarSort = button.dataset.sort;
       renderProducts();
     });
-    document.documentElement.appendChild(sidebar);
+    appendUi(sidebar);
     return sidebar;
   }
 
   function showSidebarLoading(source) {
     const sidebar = ensureSidebar();
-    sidebar.classList.add("open");
+    openResultPanel(sidebar);
     sidebar.querySelector(".tbis-sidebar-summary").textContent = "검색 중...";
     updateSidebarSource(sidebar, source);
     sidebar.querySelector(".tbis-sidebar-body").innerHTML = "<div class='tbis-sidebar-message'>Taobao mapi 요청 중...</div>";
@@ -313,7 +618,7 @@
     sidebarProducts = Array.isArray(record.products) ? record.products : [];
     sidebarSort = "default";
     const sidebar = ensureSidebar();
-    sidebar.classList.add("open");
+    openResultPanel(sidebar);
     sidebar.querySelector(".tbis-sidebar-summary").textContent = `${sidebarProducts.length}개 상품 반환`;
     updateSidebarSource(sidebar, record);
     renderProducts();
@@ -321,7 +626,7 @@
 
   function renderSidebarError(message) {
     const sidebar = ensureSidebar();
-    sidebar.classList.add("open");
+    openResultPanel(sidebar);
     sidebar.querySelector(".tbis-sidebar-summary").textContent = "mapi 요청 실패";
     sidebar.querySelector(".tbis-sidebar-body").innerHTML = `<div class="tbis-sidebar-message error">${escapeHtml(message)}</div>`;
   }
@@ -478,7 +783,7 @@
     ];
     for (const selector of selectors) {
       for (const element of document.querySelectorAll(selector)) {
-        if (element.closest("#tbis-mapi-sidebar, #tbis-product-button-bar")) continue;
+        if (element.closest("#tbis-mapi-sidebar, #tbis-cutout-sidebar, #tbis-product-button-bar")) continue;
         const rect = element.getBoundingClientRect();
         if (!rect.width || !rect.height) continue;
         const price = normalizePrice(element.textContent || element.getAttribute("content"));
@@ -500,6 +805,7 @@
     let scheduled = false;
     let observedDrawer = null;
     let drawerObserver = null;
+    const timers = new Set();
     const schedule = () => {
       if (scheduled) return;
       scheduled = true;
@@ -529,15 +835,46 @@
         && style.visibility !== "hidden";
       bar.classList.toggle("hidden", open);
     };
-    new MutationObserver(schedule).observe(document.documentElement, {
-      childList: true,
-      subtree: true
-    });
+    const checkAfterInteraction = () => {
+      for (const wait of [0, 180, 600]) {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          schedule();
+        }, wait);
+        timers.add(timer);
+      }
+    };
+    document.addEventListener("click", checkAfterInteraction, true);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("pagehide", () => {
+      drawerObserver?.disconnect();
+      timers.forEach(clearTimeout);
+      timers.clear();
+    }, { once: true });
     update();
+    setTimeout(schedule, 800);
   }
 
-  function isJdHost() {
-    return /(^|\.)(jd\.com|jd\.hk|360buy\.com)$/i.test(location.hostname);
+  function isJdDesktopHost() {
+    return location.hostname === "item.jd.com";
+  }
+
+  function isSupportedProductPage() {
+    const host = location.hostname.toLowerCase();
+    const path = location.pathname;
+    if (host === "item.jd.com") return /^\/\d+\.html$/i.test(path);
+    if (host === "item.m.jd.com" || host === "mitem.jd.hk") {
+      return /^\/(?:product\/|ware\/view\.action)/i.test(path);
+    }
+    if (host === "npcitem.jd.hk") return /^\/\d+\.html$/i.test(path);
+    if (host === "item.jd.hk") return true;
+    return host === "detail.tmall.com"
+      || host === "detail.tmall.hk"
+      || host === "item.taobao.com";
+  }
+
+  function appendUi(element) {
+    (document.body || document.documentElement).appendChild(element);
   }
 
   function parsePrice(value) {
@@ -557,13 +894,18 @@
     return text.startsWith("¥") ? text : `¥${text}`;
   }
 
+  function formatNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toLocaleString("ko-KR") : String(value || "");
+  }
+
   function showToast(message) {
     document.getElementById("tbis-toast")?.remove();
     const toast = document.createElement("div");
     toast.id = "tbis-toast";
     toast.className = "tbis-toast";
     toast.textContent = message;
-    document.documentElement.appendChild(toast);
+    appendUi(toast);
     setTimeout(() => toast.remove(), 2800);
   }
 
@@ -578,5 +920,132 @@
 
   function escapeAttr(value) {
     return escapeHtml(value).replace(/`/g, "&#96;");
+  }
+
+  async function copyProductInfo() {
+    if (typeof window.__tbisCopyInfo === "function") {
+      return await window.__tbisCopyInfo();
+    }
+    const url = location.href;
+    const { sellPrice, promoPrice } = extractProductPricesFallback();
+    const salesVolume = extractSalesVolumeFallback();
+    const copyText = `${url}\t${sellPrice}\t${promoPrice}\t${salesVolume}`;
+    const ok = await copyToClipboardFallback(copyText);
+    return { ok, copyText, sellPrice, promoPrice, salesVolume };
+  }
+
+  function extractSalesVolumeFallback() {
+    const selectors = [
+      "[class*='subTitleInnerWrap--']",
+      "[class*='itemInfo--']",
+      "[class*='subTitle']",
+      "[class*='sales--']",
+      "[class*='Sales--']",
+      "[class*='sales']",
+      ".sales-count",
+      ".p-parameter"
+    ];
+
+    for (const selector of selectors) {
+      for (const el of document.querySelectorAll(selector)) {
+        if (el.closest("#tbis-mapi-sidebar, #tbis-cutout-sidebar, #tbis-product-button-bar")) continue;
+        const text = (el.textContent || "").trim();
+        if (!text) continue;
+        if (/已售|月销|销量|付款/i.test(text)) {
+          const match = text.match(/([\d.]+)\s*(万)?/);
+          if (match) {
+            const num = Number(match[1]);
+            if (Number.isFinite(num)) {
+              return match[2] ? String(num * 10000) : String(num);
+            }
+          }
+        }
+      }
+    }
+    return "";
+  }
+
+  function extractProductPricesFallback() {
+    let promoPrice = "";
+    let sellPrice = "";
+
+    const lineThroughSelectors = [
+      "[class*='subPrice--']",
+      "[class*='Price--subPrice']",
+      "[class*='Price--originalPrice']",
+      "[class*='Price--lineThrough']",
+      ".product-price--gray-line-through",
+      ".product-price--gray",
+      ".p-price del",
+      ".summary-price del",
+      "del"
+    ];
+
+    for (const selector of lineThroughSelectors) {
+      if (document.querySelector(selector)?.closest("#tbis-mapi-sidebar, #tbis-cutout-sidebar, #tbis-product-button-bar")) continue;
+      const text = document.querySelector(selector)?.textContent || "";
+      const match = String(text).match(/[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?/);
+      if (match) {
+        sellPrice = match[0].replace(/,/g, "");
+        break;
+      }
+    }
+
+    const mainSelectors = [
+      "[class*='highlightPrice--']",
+      "[class*='Price--highlightPrice']",
+      ".product-price--main .product-price--value",
+      ".product-price--main",
+      ".product-price--value",
+      "[class*='Price--priceText']",
+      "[class*='Price--price']",
+      "#jd-price",
+      "[id^='jd-price']",
+      "[class*='J-p-']",
+      ".summary-price .price",
+      ".p-price .price"
+    ];
+
+    for (const selector of mainSelectors) {
+      for (const el of document.querySelectorAll(selector)) {
+        if (el.closest("#tbis-mapi-sidebar, #tbis-cutout-sidebar, #tbis-product-button-bar")) continue;
+        const text = (el.textContent || el.getAttribute("content") || "").trim();
+        const match = String(text).match(/[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?/);
+        if (match) {
+          promoPrice = match[0].replace(/,/g, "");
+          break;
+        }
+      }
+      if (promoPrice) break;
+    }
+
+    if (!promoPrice) {
+      const meta = document.querySelector("meta[property='product:price:amount'], meta[itemprop='price']");
+      const match = String(meta?.content || "").match(/[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?/);
+      if (match) promoPrice = match[0].replace(/,/g, "");
+    }
+
+    if (!sellPrice) sellPrice = promoPrice;
+    if (!promoPrice) promoPrice = sellPrice;
+
+    return { sellPrice, promoPrice };
+  }
+
+  async function copyToClipboardFallback(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const success = document.execCommand("copy");
+    textarea.remove();
+    return success;
   }
 }

@@ -256,12 +256,22 @@
       .map((icon) => [icon.alias, icon.domClass, icon.text].filter(Boolean).join(" "))
       .join(" ");
     const shopName = item.shopInfo?.title || item.shopName || "";
-    const text = [icons, shopName, item.title || ""].join(" ");
-    const globalSignal = /天猫国际|天貓國際|tianmaoguoji|tmall\s*global|tmallglobal|tmallhk|国际直营|國際直營|海外旗舰店|海外旗艦店|国际旗舰店|國際旗艦店|全球购|全球購|海外直购|海外直購|进口超市|進口超市/i;
+    const shopText = [icons, shopName].join(" ");
+    const explicitGlobalSignal = /天猫国际|天貓國際|tianmaoguoji|tmall\s*global|tmallglobal|tmallhk|国际直营|國際直營|天猫国际进口超市|天猫国际探物|天猫国际自营/i;
+    const overseasShopSignal = /海外旗舰店|海外旗艦店|国际旗舰店|國際旗艦店/i;
 
-    // 天猫国际 신호를 일반 天猫 URL보다 먼저 판정한다.
-    if (/tmall\.hk/i.test(detailUrl) || globalSignal.test(text)) return "global";
-    if (/tmall\.com/i.test(detailUrl) || /tmall|tianmao|天猫|天貓/i.test(icons)) return "normal";
+    // 1. tmall.hk 주소이거나 상점명/아이콘에 天猫国际 키워드가 명확한 경우
+    if (/tmall\.hk/i.test(detailUrl) || explicitGlobalSignal.test(shopText)) {
+      return "global";
+    }
+    // 2. Tmall 브랜드 매장 중에서 해외 플래그십 매장인 경우
+    if (overseasShopSignal.test(shopText) && (/tmall\.com/i.test(detailUrl) || /tmall|tianmao|天猫|天貓/i.test(icons))) {
+      return "global";
+    }
+    // 3. 일반 天猫
+    if (/tmall\.com/i.test(detailUrl) || /tmall|tianmao|天猫|天貓/i.test(icons)) {
+      return "normal";
+    }
     return "";
   }
 

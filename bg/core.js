@@ -120,7 +120,10 @@ globalThis.TBIS = globalThis.TBIS || {};
       const width = Math.max(1, Math.round(bitmap.width * ratio));
       const height = Math.max(1, Math.round(bitmap.height * ratio));
       const canvas = new OffscreenCanvas(width, height);
-      canvas.getContext("2d").drawImage(bitmap, 0, 0, width, height);
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
       return blobToDataUrl(await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 }));
     } catch (error) {
       console.warn("[tbis] mapi 이미지 변환 실패, 원본 사용", error);

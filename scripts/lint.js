@@ -39,6 +39,7 @@ const runtimeFiles = [
   "background.js",
   "bg/core.js",
   "bg/mapi.js",
+  "bg/cutout.js",
   "bg/search.js",
   "content_product.js",
   "content_taobao.js",

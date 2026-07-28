@@ -20,6 +20,10 @@ test("Manifest V3 필수 진입점이 모두 존재한다", () => {
     manifest.content_scripts[0].matches.includes("https://detail.tmall.hk/*"),
     "Tmall Global 상세 페이지가 주입 대상이어야 합니다."
   );
+  assert.ok(
+    manifest.content_scripts[0].matches.includes("https://item.jd.com/*"),
+    "JD 상품 상세 페이지가 주입 대상이어야 합니다."
+  );
   files.forEach((file) => assert.ok(fs.existsSync(path.join(root, file)), file));
 });
 
@@ -36,8 +40,10 @@ test("런타임에 일괄 처리 기능이 포함되지 않는다", () => {
     "background.js",
     "bg/core.js",
     "bg/mapi.js",
+    "bg/cutout.js",
     "bg/search.js",
     "content_product.js",
+    "content_copy.js",
     "content_taobao.js",
     "popup.html",
     "popup.js"
@@ -53,8 +59,10 @@ test("런타임 코드에 IIFE 패턴이 없다", () => {
     "background.js",
     "bg/core.js",
     "bg/mapi.js",
+    "bg/cutout.js",
     "bg/search.js",
     "content_product.js",
+    "content_copy.js",
     "content_taobao.js",
     "popup.js"
   ];
@@ -85,4 +93,42 @@ test("검색 버튼은 반투명 엔진 그룹으로 구성된다", () => {
   assert.match(script, /button\.dataset\.engine = mode\.engine/);
   assert.match(style, /backdrop-filter:\s*blur/);
   assert.match(style, /\.tbis-product-search-button:focus-visible/);
+});
+
+test("상품 분리는 명시 버튼과 원본 비교 패널로 제공된다", () => {
+  const script = fs.readFileSync(path.join(root, "content_product.js"), "utf8");
+  const style = fs.readFileSync(path.join(root, "content.css"), "utf8");
+  const background = fs.readFileSync(path.join(root, "background.js"), "utf8");
+
+  assert.match(script, /TBIS_SEPARATE_PRODUCT_IMAGE/);
+  assert.match(script, /createButtonGroup\("BiRefNet"/);
+  assert.match(script, /tbis-cutout-comparison/);
+  assert.match(style, /\.tbis-cutout-result-grid/);
+  assert.match(background, /bg\/cutout\.js/);
+});
+
+test("분리 결과는 검색, 저장, 큰 미리보기 액션을 제공하고 전체 이미지가 보인다", () => {
+  const script = fs.readFileSync(path.join(root, "content_product.js"), "utf8");
+  const style = fs.readFileSync(path.join(root, "content.css"), "utf8");
+
+  assert.match(script, /data-cutout-action="taobao"/);
+  assert.match(script, /data-cutout-action="mapi"/);
+  assert.match(script, /function runCutoutSearch/);
+  assert.match(script, /function openCutoutModal/);
+  assert.match(script, /tbis-cutout-modal-stage/);
+  assert.match(style, /\.tbis-cutout-modal\[hidden\]\s*\{\s*display:\s*none\s*!important/);
+  assert.match(style, /object-fit:\s*contain\s*!important/);
+  assert.match(style, /\.tbis-cutout-card-actions/);
+});
+
+test("JD 콘텐츠 스크립트는 상품 상세 호스트에만 주입된다", () => {
+  const matches = manifest.content_scripts[0].matches;
+  const script = fs.readFileSync(path.join(root, "content_product.js"), "utf8");
+
+  assert.ok(!matches.includes("https://*.jd.com/*"));
+  assert.ok(!matches.includes("https://*.jd.hk/*"));
+  assert.ok(!matches.includes("https://*.360buy.com/*"));
+  assert.match(script, /isSupportedProductPage\(\)/);
+  assert.match(script, /document\.body \|\| document\.documentElement/);
+  assert.doesNotMatch(script, /new MutationObserver\(schedule\)\.observe\(document\.documentElement/);
 });
